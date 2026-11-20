@@ -12,6 +12,7 @@ from models.entry import (
 )
 from routers.dependencies import require_admin_session
 from services import database as db
+from services.citation import citation_formats
 
 router = APIRouter(prefix="/entries", tags=["entries"])
 
@@ -83,20 +84,7 @@ def get_cite_format(key: str):
     entry = db.get_entry(key)
     if not entry:
         raise HTTPException(status_code=404, detail="Entry not found")
-
-    # Generate APA format
-    author = entry.get("author", "Unknown")
-    year = entry.get("year", "n.d.")
-    title = entry.get("title", "Untitled")
-
-    # Simple APA format
-    apa = f"{author} ({year}). {title}."
-
-    return CiteFormat(
-        typst=f"@{key}",
-        bibtex=entry["content"],
-        apa=apa
-    )
+    return CiteFormat(**citation_formats(key, entry))
 
 
 @router.get("/{key}/notes")

@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from routers import admin, cli, entries, sync
+from routers import admin, cli, entries, mcp_tokens, remote_mcp, sync
 from services import database as db
 
 
@@ -47,6 +47,8 @@ app.include_router(entries.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 app.include_router(cli.router, prefix="/api")
 app.include_router(sync.router, prefix="/api")
+app.include_router(mcp_tokens.router, prefix="/api")
+remote_mcp.install(app)
 
 
 @app.get("/")

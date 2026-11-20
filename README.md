@@ -75,3 +75,52 @@ pnpm deploy:api
 The script configures encrypted Production/Preview variables, synchronizes the
 shared GitHub secret, and deploys `apps/api`. Local development continues to
 read `.env.local`; Vercel does not accept Sensitive variables for Development.
+
+## Remote MCP
+
+The API serves a Model Context Protocol endpoint at
+`https://bib-manager-api.vercel.app/mcp` (Streamable HTTP, stateless, JSON
+responses), so a remote agent can read and edit the library.
+
+Every request needs `Authorization: Bearer <token>`. Tokens start with
+`bibmcp_`; the database keeps only their SHA-256 and an 11-character display
+prefix. Mint, list, and revoke them from the Blog admin page, which calls these
+admin-session routes server to server:
+
+- `POST /api/admin/mcp-tokens` with `{"label": "grok bot"}` returns `201`
+  and the token value, the only time it is shown.
+- `GET /api/admin/mcp-tokens` lists every token's `id`, `label`, `prefix`,
+  `created_at`, `last_used_at` (updated at most once a minute), and
+  `revoked_at`.
+- `DELETE /api/admin/mcp-tokens/{id}` revokes the token; the next MCP request
+  with it gets `401`.
+
+Tools:
+
+| Tool | Effect |
+| --- | --- |
+| `search_entries(query, limit)` | Fuzzy search over key, title, author, notes |
+| `list_entries(limit, offset)` | One page of entries in library order, with `total` |
+| `get_entry(key)` | One entry with its fields, BibTeX, notes, and linked posts |
+| `cite_entry(key, style)` | `typst`, `bibtex`, `apa`, or `all` |
+| `create_entry(entry)` | Add an entry; refused when the key exists |
+| `update_entry(key, fields, entry_type, academic_fields, notes)` | Change only the given parts; `null` removes a field; keys cannot be renamed |
+| `delete_entry(key)` | Delete an entry; refused while it has private source assets, summaries, or linked blog posts |
+
+The tools return public bibliography metadata only: no storage keys or
+presigned asset URLs. A client configuration looks like this (the token is a
+placeholder):
+
+```json
+{
+  "mcpServers": {
+    "bibliography": {
+      "type": "http",
+      "url": "https://bib-manager-api.vercel.app/mcp",
+      "headers": {
+        "Authorization": "Bearer bibmcp_EXAMPLE-not-a-real-token"
+      }
+    }
+  }
+}
+```

@@ -46,6 +46,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.engine import Connection, Engine, RowMapping
+from sqlalchemy.exc import IntegrityError
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent.parent
 API_ROOT = Path(__file__).parent.parent
@@ -56,6 +57,25 @@ load_dotenv(PROJECT_ROOT / "bib-manager" / ".env.local")
 
 _STANDARD_FIELDS = ("title", "author", "year", "journal", "publisher")
 _schema = MetaData()
+
+
+class EntryNotFoundError(LookupError):
+    """The requested citation key is not in the library."""
+
+
+class EntryExistsError(ValueError):
+    """A create request named a citation key that already exists."""
+
+
+class EntryDeleteRefusedError(ValueError):
+    """Deleting the entry would discard dependent data."""
+
+
+# BibTeX field names a partial update may not set through `fields`: the key is
+# immutable and the others have dedicated parameters.
+_RESERVED_UPDATE_FIELDS = frozenset(
+    {"id", "key", "entrytype", "entry_type", "academic_fields", "notes", "content"}
+)
 
 settings_table = Table(
     "library_settings",
@@ -172,6 +192,22 @@ source_assets_table = Table(
     UniqueConstraint("entry_key", "sha256", name="uq_source_asset_entry_sha256"),
     UniqueConstraint("storage_key", name="uq_source_asset_storage_key"),
     Index("ix_source_assets_entry_status", "entry_key", "status"),
+)
+
+
+# Bearer tokens for the remote MCP endpoint. Only the SHA-256 of a token is
+# stored; `prefix` is a short non-secret label the admin page can display.
+mcp_tokens_table = Table(
+    "mcp_tokens",
+    _schema,
+    Column("id", String(36), primary_key=True),
+    Column("label", String(100), nullable=False),
+    Column("token_hash", String(64), nullable=False),
+    Column("prefix", String(32), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("last_used_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+    UniqueConstraint("token_hash", name="uq_mcp_token_hash"),
 )
 
 
@@ -399,6 +435,7 @@ def _upsert_with_connection(
     entry: Mapping[str, Any],
     *,
     sort_order: int | None = None,
+    require_new: bool = False,
 ) -> dict[str, Any]:
     key, entry_type, academic_fields, fields = _normalise_entry(entry)
     now = datetime.now(UTC)
@@ -407,6 +444,10 @@ def _upsert_with_connection(
         .mappings()
         .first()
     )
+    if existing and require_new:
+        raise EntryExistsError(
+            f"Entry {key} already exists; use update_entry to change it"
+        )
     order = existing["sort_order"] if existing else sort_order
     if order is None:
         order = _next_sort_order(connection)
@@ -616,8 +657,125 @@ def export_bibtex(
     return rendered
 
 
+def create_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """Insert one new entry; refuse when its citation key already exists.
+
+    A concurrent insert of the same key that commits first makes this insert
+    fail on the primary key, which is reported the same way.
+    """
+    key, *_ = _normalise_entry(entry)
+    try:
+        with engine.begin() as connection:
+            return _upsert_with_connection(connection, entry, require_new=True)
+    except IntegrityError as error:
+        raise EntryExistsError(
+            f"Entry {key} already exists; use update_entry to change it"
+        ) from error
+
+
+def update_entry(
+    key: str,
+    *,
+    entry_type: str | None = None,
+    academic_fields: Sequence[str] | None = None,
+    fields: Mapping[str, str | None] | None = None,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Change only the given parts of one entry; the citation key is immutable.
+
+    `fields` merges into the stored BibTeX fields: a string sets a field and
+    `None` or an empty string removes it. Unmentioned fields stay as stored.
+    """
+    changes = fields or {}
+    if entry_type is None and academic_fields is None and notes is None and not changes:
+        raise ValueError("No changes given")
+    reserved = sorted(
+        name for name in changes if str(name).strip().lower() in _RESERVED_UPDATE_FIELDS
+    )
+    if reserved:
+        raise ValueError(
+            "These names cannot be set through fields: "
+            f"{', '.join(reserved)}. The key cannot be renamed; use the "
+            "entry_type, academic_fields, and notes parameters for the others"
+        )
+    with engine.begin() as connection:
+        row = (
+            connection.execute(
+                select(entries_table)
+                .where(entries_table.c.key == key)
+                .with_for_update()
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise EntryNotFoundError(f"Entry {key} not found")
+        current = _row_to_entry(row)
+        merged = dict(current["fields"])
+        for name, value in changes.items():
+            field = str(name).strip().lower()
+            if value is None or str(value) == "":
+                merged.pop(field, None)
+            else:
+                merged[field] = str(value)
+        updated: dict[str, Any] = {
+            "key": key,
+            "entry_type": entry_type if entry_type is not None else row["entry_type"],
+            "academic_fields": (
+                list(academic_fields)
+                if academic_fields is not None
+                else current["academic_fields"]
+            ),
+            "fields": merged,
+        }
+        if notes is not None:
+            updated["notes"] = notes
+        saved = _upsert_with_connection(connection, updated)
+        return _attach_blog_posts(connection, [saved])[0]
+
+
+def delete_entry(key: str) -> None:
+    """Delete one entry unless it owns private assets, summaries, or blog links.
+
+    The schema cascades these rows, so a plain delete would silently discard
+    private source files' metadata (orphaning the R2 objects) and break the
+    next blog sync. The entry row is locked first so a concurrent asset or
+    summary insert cannot slip in between the check and the delete.
+    """
+    with engine.begin() as connection:
+        exists = connection.execute(
+            select(entries_table.c.key)
+            .where(entries_table.c.key == key)
+            .with_for_update()
+        ).first()
+        if exists is None:
+            raise EntryNotFoundError(f"Entry {key} not found")
+        dependents = {
+            "private source assets": source_assets_table.c.entry_key,
+            "summaries": summaries_table.c.entry_key,
+            "linked blog posts": entry_blog_posts_table.c.entry_key,
+        }
+        found = []
+        for label, column in dependents.items():
+            count = connection.execute(
+                select(func.count()).select_from(column.table).where(column == key)
+            ).scalar_one()
+            if count:
+                found.append(f"{count} {label}")
+        if found:
+            raise EntryDeleteRefusedError(
+                f"Entry {key} was not deleted: it has {', '.join(found)}. "
+                "Remove or reassign them in Bib Manager first"
+            )
+        connection.execute(delete(entries_table).where(entries_table.c.key == key))
+
+
 def get_entries(page: int = 1, per_page: int = 50) -> tuple[list[dict], int]:
-    offset = (page - 1) * per_page
+    return get_entries_window(limit=per_page, offset=(page - 1) * per_page)
+
+
+def get_entries_window(limit: int = 50, offset: int = 0) -> tuple[list[dict], int]:
+    per_page = limit
     with engine.connect() as connection:
         total = connection.execute(
             select(func.count()).select_from(entries_table)

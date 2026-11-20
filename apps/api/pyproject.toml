@@ -15,6 +15,7 @@ dependencies = [
     "psycopg[binary]>=3.2.0",
     "sqlalchemy>=2.0.0",
     "uvicorn[standard]>=0.40.0",
+    "mcp==2.3.0",
 ]
 
 [dependency-groups]
