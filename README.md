@@ -82,7 +82,9 @@ The API serves a Model Context Protocol endpoint at
 `https://bib-manager-api.vercel.app/mcp` (Streamable HTTP, stateless, JSON
 responses), so a remote agent can read and edit the library.
 
-Every request needs `Authorization: Bearer <token>`. Tokens start with
+Every request needs the token, either as `Authorization: Bearer <token>` or in
+the connector URL `https://bib-manager-api.vercel.app/mcp/<token>` for clients
+that take only a URL (treat that URL as the secret). Tokens start with
 `bibmcp_`; the database keeps only their SHA-256 and an 11-character display
 prefix. Mint, list, and revoke them from the Blog admin page, which calls these
 admin-session routes server to server:

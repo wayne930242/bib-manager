@@ -54,11 +54,12 @@ def _require_entry(key: str) -> dict[str, Any]:
     return entry
 
 
-_READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+def _read_only(title: str) -> ToolAnnotations:
+    return ToolAnnotations(title=title, read_only_hint=True, open_world_hint=False)
 Key = Annotated[str, Field(min_length=1, description="Citation key, e.g. fine1994essence")]
 
 
-@server.tool(annotations=_READ_ONLY)
+@server.tool(annotations=_read_only("Search bibliography"))
 def search_entries(
     query: Annotated[
         str,
@@ -75,7 +76,7 @@ def search_entries(
     return {"query": query, "entries": [_public_entry(entry) for entry in entries]}
 
 
-@server.tool(annotations=_READ_ONLY)
+@server.tool(annotations=_read_only("List bibliography entries"))
 def list_entries(
     limit: Annotated[int, Field(ge=1, le=MAX_LIMIT, description="Page size")] = 50,
     offset: Annotated[int, Field(ge=0, description="Entries to skip")] = 0,
@@ -94,13 +95,13 @@ def list_entries(
     }
 
 
-@server.tool(annotations=_READ_ONLY)
+@server.tool(annotations=_read_only("Get bibliography entry"))
 def get_entry(key: Key) -> dict[str, Any]:
     """Return one entry by citation key, or an error when the key is unknown."""
     return _public_entry(_require_entry(key))
 
 
-@server.tool(annotations=_READ_ONLY)
+@server.tool(annotations=_read_only("Cite bibliography entry"))
 def cite_entry(
     key: Key,
     style: Annotated[
@@ -119,7 +120,15 @@ def cite_entry(
     return {"key": key, style: formats[style]}
 
 
-@server.tool(annotations=ToolAnnotations(destructive_hint=False, open_world_hint=False))
+@server.tool(
+    annotations=ToolAnnotations(
+        title="Create bibliography entry",
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    )
+)
 def create_entry(entry: EntryUpsert) -> dict[str, Any]:
     """Add a new entry. Fails when the citation key already exists.
 
@@ -138,7 +147,12 @@ def create_entry(entry: EntryUpsert) -> dict[str, Any]:
 
 @server.tool(
     annotations=ToolAnnotations(
-        destructive_hint=False, idempotent_hint=True, open_world_hint=False
+        title="Update bibliography entry",
+        read_only_hint=False,
+        # Overwrites or removes existing fields, so it counts as destructive.
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
     )
 )
 def update_entry(
@@ -186,7 +200,15 @@ def update_entry(
         raise ToolError(str(error)) from error
 
 
-@server.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
+@server.tool(
+    annotations=ToolAnnotations(
+        title="Delete bibliography entry",
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
+)
 def delete_entry(key: Key) -> dict[str, Any]:
     """Permanently delete an entry.
 
@@ -224,7 +246,9 @@ class RemoteMcpEndpoint:
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        token = _bearer_token(scope)
+        # A connector URL carries its token in the path (/mcp/<token>) for clients that take only a URL.
+        path_token = scope.get("path_params", {}).get("token")
+        token = path_token if path_token else _bearer_token(scope)
         try:
             authorized = token is not None and await anyio.to_thread.run_sync(
                 mcp_tokens.verify_token, token
@@ -260,5 +284,5 @@ def install(app: FastAPI) -> None:
     """Serve the MCP endpoint at /mcp on the given app."""
     endpoint = RemoteMcpEndpoint(server)
     # Serve /mcp/ too instead of redirecting: some clients drop Authorization on a redirect.
-    for path in (MCP_PATH, f"{MCP_PATH}/"):
+    for path in (MCP_PATH, f"{MCP_PATH}/", f"{MCP_PATH}/{{token}}"):
         app.router.routes.append(Route(path, endpoint=endpoint, include_in_schema=False))

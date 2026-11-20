@@ -203,11 +203,32 @@ class McpAuthTests(RemoteMcpTestCase):
             follow_redirects=False,
         )
         self.assertEqual(unauth_slash.status_code, 401)
+        in_url = self.client.post(
+            f"/mcp/{token}",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers=MCP_HEADERS,
+            follow_redirects=False,
+        )
+        self.assertEqual(in_url.status_code, 200)
+        wrong_url = self.client.post(
+            f"/mcp/{token[:-4]}AAAA",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers=MCP_HEADERS,
+            follow_redirects=False,
+        )
+        self.assertEqual(wrong_url.status_code, 401)
+        self.assertNotIn(token, wrong_url.text)
         self.client.delete(
             f"/api/admin/mcp-tokens/{created['id']}", headers=self.admin_headers()
         ).raise_for_status()
         revoked = self.rpc("tools/list", token=token)
         self.assertEqual(revoked.status_code, 401)
+        revoked_url = self.client.post(
+            f"/mcp/{token}",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers=MCP_HEADERS,
+        )
+        self.assertEqual(revoked_url.status_code, 401)
 
     def test_token_check_failure_answers_503_without_details(self) -> None:
         token = self.mint()["token"]
@@ -268,7 +289,19 @@ class McpAuthTests(RemoteMcpTestCase):
                 "delete_entry",
             },
         )
-        self.assertTrue(tools["delete_entry"]["annotations"]["destructiveHint"])
+        hints = {name: tool["annotations"] for name, tool in tools.items()}
+        for name in ("search_entries", "list_entries", "get_entry", "cite_entry"):
+            self.assertTrue(hints[name]["readOnlyHint"], name)
+        for name in ("create_entry", "update_entry", "delete_entry"):
+            self.assertFalse(hints[name]["readOnlyHint"], name)
+        self.assertFalse(hints["create_entry"]["destructiveHint"])
+        self.assertTrue(hints["update_entry"]["destructiveHint"])
+        self.assertTrue(hints["delete_entry"]["destructiveHint"])
+        self.assertTrue(hints["update_entry"]["idempotentHint"])
+        self.assertFalse(hints["create_entry"]["idempotentHint"])
+        for name, hint in hints.items():
+            self.assertFalse(hint["openWorldHint"], name)
+            self.assertTrue(hint["title"], name)
         self.assertEqual(tools["get_entry"]["inputSchema"]["required"], ["key"])
 
 
