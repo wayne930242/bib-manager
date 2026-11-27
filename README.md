@@ -34,6 +34,17 @@ connection for migrations:
 uv run --project apps/api --directory apps/api alembic upgrade head
 ```
 
+## Tags and academic fields
+
+Every entry has one or more `academic_fields` (lowercase kebab-case slugs such
+as `philosophy` or `computer-science`) and zero or more free-form `tags`
+(Traditional Chinese or English, e.g. `形上學`). Tags are trimmed, inner
+whitespace collapsed, and repeats dropped regardless of letter case; braces and
+backslashes are refused. BibTeX exports write tags as
+`keywords = {形上學, 立基}` (an item with a comma is braced) and academic
+fields as `academicfields = {philosophy, logic}`, so an export imports back
+unchanged.
+
 ## Data flow
 
 ```text
@@ -44,9 +55,16 @@ legacy .bib ------------------------^ (one-time or explicit import only)
 API operations:
 
 - `POST /api/entries` and `/api/entries/batch`: canonical DB writes.
+- `PATCH /api/entries/{key}`: change only the given parts (`tags`,
+  `academic_fields`, `entry_type`, `fields`, `notes`); admin session required.
+- `GET /api/entries?tag=...`: entries carrying every given tag (repeat `tag`;
+  case-insensitive). `GET /api/entries/tags` lists tags in use with counts.
 - `POST /api/entries/export`: render selected keys without writing a file.
 - `POST /api/cli/export`: regenerate the shared `bibliography.bib` from DB.
-- `POST /api/cli/import-legacy`: explicit one-way legacy import.
+- `POST /api/cli/import-legacy`: explicit one-way legacy import. Each entry
+  takes its academic fields from an `academicfields = {...}` field; pass
+  `?academic_fields=<slug>` (repeatable) for entries without one, or the
+  import fails before writing anything. `keywords` become tags.
 - `POST /api/sync/blog-posts`: replace bibliography-linked public posts.
 - `POST /api/admin/session`: exchange the independent management password for
   a short-lived source-asset session.
@@ -101,12 +119,12 @@ Tools:
 
 | Tool | Effect |
 | --- | --- |
-| `search_entries(query, limit)` | Fuzzy search over key, title, author, notes |
-| `list_entries(limit, offset)` | One page of entries in library order, with `total` |
+| `search_entries(query, limit)` | Fuzzy search over key, title, author, notes, tags |
+| `list_entries(limit, offset, tags)` | One page of entries in library order, optionally only those with every given tag, with `total` |
 | `get_entry(key)` | One entry with its fields, BibTeX, notes, and linked posts |
 | `cite_entry(key, style)` | `typst`, `bibtex`, `apa`, or `all` |
 | `create_entry(entry)` | Add an entry; refused when the key exists |
-| `update_entry(key, fields, entry_type, academic_fields, notes)` | Change only the given parts; `null` removes a field; keys cannot be renamed |
+| `update_entry(key, fields, entry_type, academic_fields, tags, notes)` | Change only the given parts; `null` removes a field; `tags` replaces the list; keys cannot be renamed |
 | `delete_entry(key)` | Delete an entry; refused while it has private source assets, summaries, or linked blog posts |
 
 The tools return public bibliography metadata only: no storage keys or

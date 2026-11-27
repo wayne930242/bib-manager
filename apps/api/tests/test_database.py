@@ -28,7 +28,8 @@ class DatabaseFirstTests(unittest.TestCase):
 
     def test_bootstrap_import_happens_only_once(self) -> None:
         db.BIB_PATH.write_text(
-            "@article{first,\n  title = {Original title},\n  year = {2025},\n}\n",
+            "@article{first,\n  title = {Original title},\n  year = {2025},\n"
+            "  academicfields = {philosophy},\n}\n",
             encoding="utf-8",
         )
         db.init_db()

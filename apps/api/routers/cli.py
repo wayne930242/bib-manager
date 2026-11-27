@@ -1,6 +1,6 @@
 """Explicit DB-first import/export operations for local workflows."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from routers.dependencies import require_admin_session
 from services import database as db
@@ -32,10 +32,21 @@ def legacy_sync_alias():
 
 
 @router.post("/import-legacy")
-def import_legacy_bibliography(replace: bool = False):
+def import_legacy_bibliography(
+    replace: bool = False,
+    academic_fields: list[str] | None = Query(
+        None,
+        description=(
+            "Academic field slugs for entries that have no academicfields "
+            "field; without them such entries make the import fail"
+        ),
+    ),
+):
     """Explicit one-way migration from the legacy BibTeX file into the DB."""
     try:
-        count = db.import_bibtex(db.BIB_PATH, replace=replace)
+        count = db.import_bibtex(
+            db.BIB_PATH, replace=replace, academic_fields=academic_fields or None
+        )
     except (OSError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return {

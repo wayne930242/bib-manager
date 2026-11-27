@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
-from models.entry import Entry, EntryUpsert
+from models.entry import Entry, EntryUpsert, normalize_tags
 from services import database as db
 from services import mcp_tokens
 from services.citation import citation_formats
@@ -63,14 +63,17 @@ Key = Annotated[str, Field(min_length=1, description="Citation key, e.g. fine199
 def search_entries(
     query: Annotated[
         str,
-        Field(min_length=1, description="Words to match against key, title, author, and notes"),
+        Field(
+            min_length=1,
+            description="Words to match against key, title, author, notes, and tags",
+        ),
     ],
     limit: Annotated[int, Field(ge=1, le=MAX_LIMIT, description="Maximum entries to return")] = 20,
 ) -> dict[str, Any]:
-    """Fuzzy-search the bibliography by citation key, title, author, and notes.
+    """Fuzzy-search the bibliography by citation key, title, author, notes, and tags.
 
     Returns the best matches first, each with its BibTeX fields, rendered BibTeX
-    (`content`), notes, academic fields, and linked public blog posts.
+    (`content`), notes, academic fields, tags, and linked public blog posts.
     """
     entries = db.search_entries(query, limit)
     return {"query": query, "entries": [_public_entry(entry) for entry in entries]}
@@ -80,13 +83,20 @@ def search_entries(
 def list_entries(
     limit: Annotated[int, Field(ge=1, le=MAX_LIMIT, description="Page size")] = 50,
     offset: Annotated[int, Field(ge=0, description="Entries to skip")] = 0,
+    tags: Annotated[
+        list[str] | None,
+        Field(description="Only entries carrying every one of these tags (case-insensitive)"),
+    ] = None,
 ) -> dict[str, Any]:
     """List entries in library order, one page at a time.
 
-    `total` is the number of entries in the library; request the next page with
+    `total` is the number of matching entries; request the next page with
     `offset` increased by `limit` until `offset` reaches `total`.
     """
-    entries, total = db.get_entries_window(limit=limit, offset=offset)
+    try:
+        entries, total = db.get_entries_window(limit=limit, offset=offset, tags=tags or ())
+    except ValueError as error:
+        raise ToolError(str(error)) from error
     return {
         "entries": [_public_entry(entry) for entry in entries],
         "total": total,
@@ -134,7 +144,8 @@ def create_entry(entry: EntryUpsert) -> dict[str, Any]:
 
     `key` follows {author}{year}{keyword}, e.g. fine1994essence. `entry_type`
     is a BibTeX type (article, book, incollection, ...). `academic_fields`
-    lists at least one lowercase kebab-case slug such as philosophy.
+    lists at least one lowercase kebab-case slug such as philosophy. `tags`
+    is an optional list of free-form topic tags, e.g. ["形上學", "立基"].
     `fields` holds the other BibTeX fields (booktitle, volume, pages, doi,
     url, ...); title, author, year, journal, and publisher may be given either
     there or as top-level properties. `notes` is free text.
@@ -180,6 +191,10 @@ def update_entry(
     notes: Annotated[
         str | None, Field(description="Replacement notes text; an empty string clears them")
     ] = None,
+    tags: Annotated[
+        list[str] | None,
+        Field(description="Replacement list of topic tags; an empty list clears them"),
+    ] = None,
 ) -> dict[str, Any]:
     """Change part of an existing entry and return the updated entry.
 
@@ -194,6 +209,7 @@ def update_entry(
                 academic_fields=academic_fields,
                 fields=fields,
                 notes=notes,
+                tags=None if tags is None else normalize_tags(tags),
             )
         )
     except (ValueError, LookupError) as error:

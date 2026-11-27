@@ -457,6 +457,47 @@ class McpToolTests(RemoteMcpTestCase):
         self.assertEqual(stored["notes"], "Revised note")
         self.assertEqual(stored["fields"]["pages"], "1--17")
 
+    def test_tags_through_create_update_list_and_search(self) -> None:
+        failed, created = self.call(
+            "create_entry",
+            {
+                "entry": {
+                    "key": "lewis1986plurality",
+                    "academic_fields": ["philosophy"],
+                    "title": "On the Plurality of Worlds",
+                    "tags": ["形上學", " 模態 ", "形上學"],
+                }
+            },
+        )
+        self.assertFalse(failed, created)
+        self.assertEqual(created["tags"], ["形上學", "模態"])
+
+        failed, updated = self.call(
+            "update_entry", {"key": "fine1994essence", "tags": ["形上學", "本質"]}
+        )
+        self.assertFalse(failed, updated)
+        self.assertEqual(updated["tags"], ["形上學", "本質"])
+        self.assertEqual(db.get_entry("fine1994essence")["notes"], "Counterexamples to modal essentialism")
+
+        failed, page = self.call("list_entries", {"tags": ["形上學"]})
+        self.assertFalse(failed, page)
+        self.assertEqual(page["total"], 2)
+        self.assertEqual(
+            [entry["key"] for entry in page["entries"]],
+            ["fine1994essence", "lewis1986plurality"],
+        )
+        failed, found = self.call("search_entries", {"query": "本質"})
+        self.assertEqual([entry["key"] for entry in found["entries"]], ["fine1994essence"])
+
+        failed, cleared = self.call("update_entry", {"key": "fine1994essence", "tags": []})
+        self.assertFalse(failed, cleared)
+        self.assertEqual(db.get_entry("fine1994essence")["tags"], [])
+        failed, message = self.call(
+            "update_entry", {"key": "fine1994essence", "tags": ["{bad}"]}
+        )
+        self.assertTrue(failed)
+        self.assertIn("braces", message)
+
     def test_update_entry_refusals(self) -> None:
         cases = [
             ({"key": "missing2000key", "notes": "x"}, "Entry missing2000key not found"),

@@ -6,9 +6,12 @@ from models.entry import (
     Entry,
     EntryBatchUpsert,
     EntryList,
+    EntryPatch,
     EntryUpsert,
     NoteUpdate,
     Stats,
+    TagCount,
+    TagCounts,
 )
 from routers.dependencies import require_admin_session
 from services import database as db
@@ -47,10 +50,17 @@ def export_entries(request: BibExportRequest):
 @router.get("", response_model=EntryList)
 def list_entries(
     page: int = Query(1, ge=1),
-    per_page: int = Query(50, ge=1, le=200)
+    per_page: int = Query(50, ge=1, le=200),
+    tag: list[str] | None = Query(
+        None,
+        description="Keep entries carrying every given tag (case-insensitive)",
+    ),
 ):
-    """List all entries with pagination."""
-    entries, total = db.get_entries(page, per_page)
+    """List entries with pagination, optionally only those with given tags."""
+    try:
+        entries, total = db.get_entries(page, per_page, tags=tag or ())
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     return EntryList(
         entries=[Entry(**e) for e in entries],
         total=total,
@@ -69,12 +79,39 @@ def search_entries(
     return {"entries": [Entry(**e) for e in entries], "query": q}
 
 
+@router.get("/tags", response_model=TagCounts)
+def list_tags():
+    """Every tag in use with its entry count, most used first."""
+    return TagCounts(tags=[TagCount(**item) for item in db.get_tag_counts()])
+
+
 @router.get("/{key}", response_model=Entry)
 def get_entry(key: str):
     """Get single entry by key."""
     entry = db.get_entry(key)
     if not entry:
         raise HTTPException(status_code=404, detail="Entry not found")
+    return Entry(**entry)
+
+
+@router.patch(
+    "/{key}", response_model=Entry, dependencies=[Depends(require_admin_session)]
+)
+def patch_entry(key: str, patch: EntryPatch):
+    """Change only the given parts of one entry; the key cannot be renamed."""
+    try:
+        entry = db.update_entry(
+            key,
+            entry_type=patch.entry_type,
+            academic_fields=patch.academic_fields,
+            tags=patch.tags,
+            fields=patch.fields,
+            notes=patch.notes,
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     return Entry(**entry)
 
 

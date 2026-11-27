@@ -46,6 +46,15 @@ from sqlalchemy import (
 from sqlalchemy.engine import Connection, Engine, RowMapping
 from sqlalchemy.exc import IntegrityError
 
+from models.entry import normalize_tags
+from services.bibtex_lists import (
+    ACADEMIC_FIELDS_FIELD,
+    LIST_FIELDS,
+    TAGS_FIELD,
+    render_list_field,
+    split_list_field,
+)
+
 PROJECT_ROOT = Path(__file__).parent.parent.parent.parent.parent
 API_ROOT = Path(__file__).parent.parent
 LITERATURE_ROOT = PROJECT_ROOT.parent / "literature"
@@ -72,7 +81,17 @@ class EntryDeleteRefusedError(ValueError):
 # BibTeX field names a partial update may not set through `fields`: the key is
 # immutable and the others have dedicated parameters.
 _RESERVED_UPDATE_FIELDS = frozenset(
-    {"id", "key", "entrytype", "entry_type", "academic_fields", "notes", "content"}
+    {
+        "id",
+        "key",
+        "entrytype",
+        "entry_type",
+        "academic_fields",
+        "tags",
+        "notes",
+        "content",
+        *LIST_FIELDS,
+    }
 )
 
 settings_table = Table(
@@ -88,6 +107,7 @@ entries_table = Table(
     Column("key", String(255), primary_key=True),
     Column("entry_type", String(50), nullable=False),
     Column("academic_fields", JSON, nullable=False),
+    Column("tags", JSON, nullable=False, default=list),
     Column("title", Text, nullable=False, default=""),
     Column("author", Text, nullable=False, default=""),
     Column("year", String(50), nullable=False, default=""),
@@ -270,9 +290,19 @@ def database_backend() -> str:
     return engine.dialect.name
 
 
-def _parse_bibtex(text: str) -> list[dict[str, str]]:
+def _bibtex_record(record: dict[str, Any]) -> dict[str, Any]:
+    # List fields are split before convert_to_unicode strips the braces that
+    # protect an item containing a comma.
+    if TAGS_FIELD in record:
+        record["tags"] = split_list_field(record.pop(TAGS_FIELD))
+    if ACADEMIC_FIELDS_FIELD in record:
+        record["academic_fields"] = split_list_field(record.pop(ACADEMIC_FIELDS_FIELD))
+    return convert_to_unicode(record)
+
+
+def _parse_bibtex(text: str) -> list[dict[str, Any]]:
     parser = BibTexParser(common_strings=True)
-    parser.customization = convert_to_unicode
+    parser.customization = _bibtex_record
     parsed = bibtexparser.loads(text, parser=parser)
     return [dict(entry) for entry in parsed.entries]
 
@@ -293,7 +323,12 @@ def _normalise_academic_fields(value: Any) -> list[str]:
 
 def _normalise_entry(
     entry: Mapping[str, Any],
-) -> tuple[str, str, list[str], dict[str, str]]:
+) -> tuple[str, str, list[str], list[str] | None, dict[str, str]]:
+    """Split an entry into key, type, academic fields, tags, and BibTeX fields.
+
+    Tags are None when the entry does not mention them, so an update keeps
+    the stored ones.
+    """
     key = str(entry.get("ID") or entry.get("key") or "").strip()
     if not key:
         raise ValueError("Bibliography entry is missing a citation key")
@@ -301,6 +336,7 @@ def _normalise_entry(
         str(entry.get("ENTRYTYPE") or entry.get("entry_type") or "misc").strip().lower()
     )
     academic_fields = _normalise_academic_fields(entry.get("academic_fields"))
+    tags = normalize_tags(entry["tags"]) if entry.get("tags") is not None else None
     fields: dict[str, str] = {}
     supplied_fields = entry.get("fields")
     if isinstance(supplied_fields, Mapping):
@@ -317,6 +353,7 @@ def _normalise_entry(
         "key",
         "entry_type",
         "academic_fields",
+        "tags",
         "fields",
         "notes",
         "content",
@@ -324,10 +361,28 @@ def _normalise_entry(
     for field, value in entry.items():
         if field not in reserved and value is not None and str(value) != "":
             fields[str(field).lower()] = str(value)
-    return key, entry_type, academic_fields, fields
+    list_fields = sorted(LIST_FIELDS.intersection(fields))
+    if list_fields:
+        raise ValueError(
+            f"Entry {key} sets {', '.join(list_fields)} as a BibTeX field; "
+            "give tags and academic_fields as lists instead"
+        )
+    return key, entry_type, academic_fields, tags, fields
 
 
-def _entry_to_bibtex(key: str, entry_type: str, fields: Mapping[str, str]) -> str:
+def _entry_to_bibtex(
+    key: str,
+    entry_type: str,
+    fields: Mapping[str, str],
+    academic_fields: Sequence[str] = (),
+    tags: Sequence[str] = (),
+) -> str:
+    """Render one entry; tags become `keywords`, fields `academicfields`."""
+    fields = dict(fields)
+    if tags:
+        fields[TAGS_FIELD] = render_list_field(tags)
+    if academic_fields:
+        fields[ACADEMIC_FIELDS_FIELD] = render_list_field(academic_fields)
     preferred = [
         "author",
         "title",
@@ -363,20 +418,24 @@ def _entry_select():
     return select(entries_table, has_pdf)
 
 
+def _json_column(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
 def _row_to_entry(row: RowMapping) -> dict[str, Any]:
-    fields = row["fields"]
-    if isinstance(fields, str):
-        fields = json.loads(fields)
-    academic_fields = row["academic_fields"]
-    if isinstance(academic_fields, str):
-        academic_fields = json.loads(academic_fields)
+    fields = _json_column(row["fields"])
+    academic_fields = _json_column(row["academic_fields"])
+    tags = _json_column(row["tags"]) or []
     return {
         "key": row["key"],
         "entry_type": row["entry_type"],
         "academic_fields": academic_fields,
+        "tags": tags,
         **{field: row[field] for field in _STANDARD_FIELDS},
         "fields": fields,
-        "content": _entry_to_bibtex(row["key"], row["entry_type"], fields),
+        "content": _entry_to_bibtex(
+            row["key"], row["entry_type"], fields, academic_fields, tags
+        ),
         "notes": row["notes"],
         "has_pdf": bool(row.get("has_pdf", False)),
         "created_at": row["created_at"],
@@ -435,7 +494,7 @@ def _upsert_with_connection(
     sort_order: int | None = None,
     require_new: bool = False,
 ) -> dict[str, Any]:
-    key, entry_type, academic_fields, fields = _normalise_entry(entry)
+    key, entry_type, academic_fields, tags, fields = _normalise_entry(entry)
     now = datetime.now(UTC)
     existing = (
         connection.execute(select(entries_table).where(entries_table.c.key == key))
@@ -454,9 +513,12 @@ def _upsert_with_connection(
         if "notes" in entry and entry["notes"] is not None
         else (existing["notes"] if existing else "")
     )
+    if tags is None:
+        tags = (_json_column(existing["tags"]) or []) if existing else []
     values = {
         "entry_type": entry_type,
         "academic_fields": academic_fields,
+        "tags": tags,
         **{field: fields.get(field, "") for field in _STANDARD_FIELDS},
         "fields": fields,
         "notes": notes,
@@ -592,18 +654,41 @@ def sync_blog_posts(posts: Iterable[Mapping[str, Any]]) -> tuple[int, int]:
     return len(items), relations
 
 
-def import_bibtex(bib_path: Path = BIB_PATH, *, replace: bool = False) -> int:
-    """Explicitly import BibTeX into the DB; normal startup never resyncs it."""
+def import_bibtex(
+    bib_path: Path = BIB_PATH,
+    *,
+    replace: bool = False,
+    academic_fields: Sequence[str] | None = None,
+) -> int:
+    """Explicitly import BibTeX into the DB; normal startup never resyncs it.
+
+    Each entry takes its academic fields from its `academicfields` field.
+    `academic_fields` is an explicit fallback for entries without one; with
+    neither, the import fails before writing anything. `keywords` become tags.
+    """
     parsed_entries = _parse_bibtex(bib_path.read_text(encoding="utf-8"))
     keys = [str(entry.get("ID", "")) for entry in parsed_entries]
     duplicates = sorted({key for key in keys if keys.count(key) > 1})
     if duplicates:
         raise ValueError(f"Duplicate citation keys: {', '.join(duplicates)}")
+    unclassified = [
+        key
+        for key, entry in zip(keys, parsed_entries)
+        if not entry.get("academic_fields")
+    ]
+    if unclassified and not academic_fields:
+        shown = ", ".join(unclassified[:10])
+        more = f" and {len(unclassified) - 10} more" if len(unclassified) > 10 else ""
+        raise ValueError(
+            f"Entries without an {ACADEMIC_FIELDS_FIELD} field: {shown}{more}. "
+            f"Add {ACADEMIC_FIELDS_FIELD} = {{...}} to them or pass academic_fields"
+        )
     with engine.begin() as connection:
         if replace:
             connection.execute(delete(entries_table))
         for index, entry in enumerate(parsed_entries):
-            entry["academic_fields"] = ["philosophy"]
+            if not entry.get("academic_fields"):
+                entry["academic_fields"] = list(academic_fields or ())
             _upsert_with_connection(
                 connection, entry, sort_order=index if replace else None
             )
@@ -642,9 +727,7 @@ def export_bibtex(
                     rows.append(row)
             if missing:
                 raise KeyError(f"Unknown citation keys: {', '.join(missing)}")
-    rendered = "\n\n".join(
-        _entry_to_bibtex(row["key"], row["entry_type"], row["fields"]) for row in rows
-    )
+    rendered = "\n\n".join(_row_to_entry(row)["content"] for row in rows)
     if rendered:
         rendered += "\n"
     if output_path is not None:
@@ -678,14 +761,22 @@ def update_entry(
     academic_fields: Sequence[str] | None = None,
     fields: Mapping[str, str | None] | None = None,
     notes: str | None = None,
+    tags: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Change only the given parts of one entry; the citation key is immutable.
 
     `fields` merges into the stored BibTeX fields: a string sets a field and
     `None` or an empty string removes it. Unmentioned fields stay as stored.
+    `tags` replaces the whole tag list; an empty list clears it.
     """
     changes = fields or {}
-    if entry_type is None and academic_fields is None and notes is None and not changes:
+    if (
+        entry_type is None
+        and academic_fields is None
+        and notes is None
+        and tags is None
+        and not changes
+    ):
         raise ValueError("No changes given")
     reserved = sorted(
         name for name in changes if str(name).strip().lower() in _RESERVED_UPDATE_FIELDS
@@ -694,7 +785,7 @@ def update_entry(
         raise ValueError(
             "These names cannot be set through fields: "
             f"{', '.join(reserved)}. The key cannot be renamed; use the "
-            "entry_type, academic_fields, and notes parameters for the others"
+            "entry_type, academic_fields, tags, and notes parameters for the others"
         )
     with engine.begin() as connection:
         row = (
@@ -728,6 +819,8 @@ def update_entry(
         }
         if notes is not None:
             updated["notes"] = notes
+        if tags is not None:
+            updated["tags"] = list(tags)
         saved = _upsert_with_connection(connection, updated)
         return _attach_blog_posts(connection, [saved])[0]
 
@@ -768,11 +861,42 @@ def delete_entry(key: str) -> None:
         connection.execute(delete(entries_table).where(entries_table.c.key == key))
 
 
-def get_entries(page: int = 1, per_page: int = 50) -> tuple[list[dict], int]:
-    return get_entries_window(limit=per_page, offset=(page - 1) * per_page)
+def get_entries(
+    page: int = 1, per_page: int = 50, *, tags: Sequence[str] = ()
+) -> tuple[list[dict], int]:
+    return get_entries_window(
+        limit=per_page, offset=(page - 1) * per_page, tags=tags
+    )
 
 
-def get_entries_window(limit: int = 50, offset: int = 0) -> tuple[list[dict], int]:
+def _has_tags(entry: Mapping[str, Any], wanted: set[str]) -> bool:
+    return wanted <= {tag.casefold() for tag in entry["tags"]}
+
+
+def get_entries_window(
+    limit: int = 50, offset: int = 0, *, tags: Sequence[str] = ()
+) -> tuple[list[dict], int]:
+    """One page in library order; `tags` keeps entries carrying all of them.
+
+    Tags match regardless of letter case. `total` counts the matching entries.
+    """
+    wanted = {tag.casefold() for tag in normalize_tags(list(tags))}
+    if wanted:
+        with engine.connect() as connection:
+            rows = (
+                connection.execute(
+                    _entry_select().order_by(entries_table.c.sort_order)
+                )
+                .mappings()
+                .all()
+            )
+            matching = [
+                entry
+                for entry in (_row_to_entry(row) for row in rows)
+                if _has_tags(entry, wanted)
+            ]
+            page = _attach_blog_posts(connection, matching[offset : offset + limit])
+        return page, len(matching)
     per_page = limit
     with engine.connect() as connection:
         total = connection.execute(
@@ -808,7 +932,7 @@ def search_entries(query: str, limit: int = 50, threshold: int = 55) -> list[dic
         fields = [
             str(entry.get(field, "")).lower()
             for field in ("key", "title", "author", "notes")
-        ]
+        ] + [" ".join(entry["tags"]).lower()]
         searchable = " ".join(fields)
         if query_lower in searchable:
             scored_entries.append((entry, 100))
@@ -849,6 +973,21 @@ def update_notes(key: str, notes: str) -> bool:
             .values(notes=notes, updated_at=datetime.now(UTC))
         )
         return result.rowcount > 0
+
+
+def get_tag_counts() -> list[dict[str, Any]]:
+    """Every tag in use with its number of entries, most used first."""
+    with engine.connect() as connection:
+        rows = connection.execute(select(entries_table.c.tags)).scalars().all()
+    counts: dict[str, int] = {}
+    spelling: dict[str, str] = {}
+    for value in rows:
+        for tag in _json_column(value) or []:
+            folded = tag.casefold()
+            spelling.setdefault(folded, tag)
+            counts[folded] = counts.get(folded, 0) + 1
+    ordered = sorted(counts, key=lambda folded: (-counts[folded], spelling[folded]))
+    return [{"tag": spelling[folded], "count": counts[folded]} for folded in ordered]
 
 
 def get_stats() -> dict:
