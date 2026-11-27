@@ -17,6 +17,7 @@ from models.source_asset import (
 from routers.dependencies import require_admin_session
 from services import admin_session
 from services import database as db
+from services import source_asset_records as source_assets
 from services.source_asset_storage import (
     PRESIGNED_URL_TTL_SECONDS,
     SourceAssetStorage,
@@ -48,7 +49,7 @@ def list_source_assets(key: str):
     if db.get_entry(key) is None:
         raise HTTPException(status_code=404, detail="Entry not found")
     return SourceAssetList(
-        assets=[SourceAsset(**asset) for asset in db.get_source_assets(key)]
+        assets=[SourceAsset(**asset) for asset in source_assets.get_source_assets(key)]
     )
 
 
@@ -76,7 +77,7 @@ def start_source_asset_upload(
     existing = next(
         (
             asset
-            for asset in db.get_source_assets(key)
+            for asset in source_assets.get_source_assets(key)
             if asset["sha256"] == payload.sha256
         ),
         None,
@@ -89,7 +90,7 @@ def start_source_asset_upload(
                 upload_headers={},
                 deduplicated=True,
             )
-        existing = db.mark_source_asset_pending(existing["id"])
+        existing = source_assets.mark_source_asset_pending(existing["id"])
         upload_url, upload_headers = storage.presign_upload(
             storage_key=existing["storage_key"],
             media_type=existing["media_type"],
@@ -103,7 +104,7 @@ def start_source_asset_upload(
             deduplicated=True,
         )
     asset_id = str(uuid.uuid4())
-    asset = db.create_source_asset(
+    asset = source_assets.create_source_asset(
         asset_id=asset_id,
         entry_key=key,
         kind=payload.kind,
@@ -122,7 +123,7 @@ def start_source_asset_upload(
             sha256=asset["sha256"],
         )
     except SourceAssetStorageConfigurationError as error:
-        db.mark_source_asset_failed(asset["id"])
+        source_assets.mark_source_asset_failed(asset["id"])
         raise HTTPException(status_code=503, detail=str(error)) from error
     return SourceAssetUpload(
         asset=SourceAsset(**asset),
@@ -141,7 +142,7 @@ def complete_source_asset_upload(
     asset_id: str,
     storage: Annotated[SourceAssetStorage, Depends(get_source_asset_storage)],
 ):
-    asset = db.get_source_asset(asset_id)
+    asset = source_assets.get_source_asset(asset_id)
     if asset is None:
         raise HTTPException(status_code=404, detail="Source asset not found")
     if asset["status"] == "ready":
@@ -151,12 +152,12 @@ def complete_source_asset_upload(
         byte_size=asset["byte_size"],
         sha256=asset["sha256"],
     ):
-        db.mark_source_asset_failed(asset_id)
+        source_assets.mark_source_asset_failed(asset_id)
         raise HTTPException(
             status_code=409,
             detail="Stored object does not match expected size and SHA-256 metadata",
         )
-    return SourceAsset(**db.mark_source_asset_ready(asset_id))
+    return SourceAsset(**source_assets.mark_source_asset_ready(asset_id))
 
 
 def _access_response(
@@ -187,7 +188,7 @@ def access_source_asset(
     storage: Annotated[SourceAssetStorage, Depends(get_source_asset_storage)],
     disposition: Literal["inline", "attachment"] = "inline",
 ):
-    asset = db.get_source_asset(asset_id)
+    asset = source_assets.get_source_asset(asset_id)
     if asset is None:
         raise HTTPException(status_code=404, detail="Source asset not found")
     return _access_response(asset, disposition, storage)
@@ -203,7 +204,7 @@ def access_preferred_pdf(
     storage: Annotated[SourceAssetStorage, Depends(get_source_asset_storage)],
     disposition: Literal["inline", "attachment"] = "inline",
 ):
-    asset = db.get_preferred_pdf(key)
+    asset = source_assets.get_preferred_pdf(key)
     if asset is None:
         raise HTTPException(status_code=404, detail="Ready PDF not found")
     return _access_response(asset, disposition, storage)

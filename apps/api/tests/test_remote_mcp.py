@@ -13,6 +13,7 @@ from sqlalchemy import select
 import main
 from services import database as db
 from services import mcp_tokens
+from services import source_asset_records as source_assets
 
 ADMIN_CREDENTIAL = "test-admin-password"
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
@@ -375,7 +376,7 @@ class McpToolTests(RemoteMcpTestCase):
         self.assertTrue(failed)
 
     def test_entry_with_private_asset_exposes_no_storage_details(self) -> None:
-        db.create_source_asset(
+        source_assets.create_source_asset(
             entry_key="fine1994essence",
             kind="published-pdf",
             filename="fine.pdf",
@@ -487,7 +488,7 @@ class McpToolTests(RemoteMcpTestCase):
         self.assertIn("Entry quine1948what not found", message)
 
     def test_delete_entry_refuses_when_dependents_exist(self) -> None:
-        db.create_source_asset(
+        source_assets.create_source_asset(
             entry_key="fine1994essence",
             kind="published-pdf",
             filename="fine.pdf",
@@ -500,7 +501,7 @@ class McpToolTests(RemoteMcpTestCase):
         self.assertTrue(failed)
         self.assertIn("1 private source assets", message)
         self.assertIsNotNone(db.get_entry("fine1994essence"))
-        self.assertEqual(len(db.get_source_assets("fine1994essence")), 1)
+        self.assertEqual(len(source_assets.get_source_assets("fine1994essence")), 1)
 
         db.sync_blog_posts(
             [

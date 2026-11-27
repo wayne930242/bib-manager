@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import main
 from services import database as db
+from services import source_asset_records as source_assets
 from services.source_asset_storage import get_source_asset_storage
 
 
@@ -109,7 +110,7 @@ class DatabaseApiTests(unittest.TestCase):
         without_pdf = self.client.get("/api/entries/private-source").json()
         self.assertIs(without_pdf["has_pdf"], False)
 
-        asset = db.create_source_asset(
+        asset = source_assets.create_source_asset(
             entry_key="private-source",
             kind="published-pdf",
             filename="private.pdf",
@@ -118,7 +119,7 @@ class DatabaseApiTests(unittest.TestCase):
             sha256="a" * 64,
             storage_key="bibliography/private-source/asset/private.pdf",
         )
-        db.mark_source_asset_ready(asset["id"])
+        source_assets.mark_source_asset_ready(asset["id"])
 
         public_entry = self.client.get("/api/entries/private-source").json()
         self.assertIs(public_entry["has_pdf"], True)
@@ -284,7 +285,7 @@ class DatabaseApiTests(unittest.TestCase):
             headers=headers,
         )
         self.assertEqual(response.status_code, 409)
-        asset = db.get_source_asset(upload["asset"]["id"])
+        asset = source_assets.get_source_asset(upload["asset"]["id"])
         self.assertIsNotNone(asset)
         assert asset is not None
         self.assertEqual(asset["status"], "failed")
