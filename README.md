@@ -45,6 +45,12 @@ backslashes are refused. BibTeX exports write tags as
 fields as `academicfields = {philosophy, logic}`, so an export imports back
 unchanged.
 
+`scripts/backfill_tags_fields.py <proposal.json>` compares a reviewed proposal
+of tags and academic fields with the live API and prints what would change.
+With `--apply` it exchanges `BIB_ADMIN_TOKEN` for an admin session and sends
+one `PATCH /api/entries/{key}` per changed entry, skipping entries edited
+since the proposal was made.
+
 ## Data flow
 
 ```text
