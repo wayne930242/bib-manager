@@ -49,3 +49,21 @@ test("entry dialog integrates upload, preview, and download", async () => {
   assert.match(panel, /Download/)
   assert.match(panel, /window\.open\("about:blank"/)
 })
+
+test("tag edits send the management session and the dialog edits tags", async () => {
+  const [api, dialog] = await Promise.all([
+    readFile(apiUrl, "utf8"),
+    readFile(dialogUrl, "utf8"),
+  ])
+  const tags = await readFile(new URL("../components/entry-tags.tsx", import.meta.url), "utf8")
+
+  assert.match(
+    api,
+    /updateEntry\([\s\S]*?token: string[\s\S]*?privateRequest\([\s\S]*?method: "PATCH"/
+  )
+  assert.match(api, /params\.append\("tag", tag\)/)
+  assert.match(api, /\/api\/entries\/tags/)
+  assert.match(dialog, /<TagEditor entry=\{entry\}/)
+  assert.match(tags, /readStoredSession\(\)/)
+  assert.match(tags, /updateEntry\(entry\.key, \{ tags: next \}, session\.token\)/)
+})

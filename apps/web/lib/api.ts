@@ -3,6 +3,8 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
 export interface Entry {
   key: string
   entry_type: string
+  academic_fields: string[]
+  tags: string[]
   title: string | null
   author: string | null
   year: string | null
@@ -18,6 +20,19 @@ export interface EntryList {
   total: number
   page: number
   per_page: number
+}
+
+export interface TagCount {
+  tag: string
+  count: number
+}
+
+export interface EntryPatch {
+  entry_type?: string
+  academic_fields?: string[]
+  tags?: string[]
+  fields?: Record<string, string | null>
+  notes?: string
 }
 
 export interface SearchResult {
@@ -155,10 +170,50 @@ export async function accessSourceAsset(
   return payload.url
 }
 
-export async function getEntries(page = 1, perPage = 50): Promise<EntryList> {
-  const res = await fetch(`${API_BASE}/api/entries?page=${page}&per_page=${perPage}`)
+export async function getEntries(
+  page = 1,
+  perPage = 50,
+  tags: string[] = []
+): Promise<EntryList> {
+  const params = new URLSearchParams({ page: String(page), per_page: String(perPage) })
+  for (const tag of tags) params.append("tag", tag)
+  const res = await fetch(`${API_BASE}/api/entries?${params}`)
   if (!res.ok) throw new Error("Failed to fetch entries")
   return res.json()
+}
+
+export async function getTagCounts(): Promise<TagCount[]> {
+  const res = await fetch(`${API_BASE}/api/entries/tags`)
+  if (!res.ok) throw new Error("Failed to fetch tags")
+  const payload: { tags: TagCount[] } = await res.json()
+  return payload.tags
+}
+
+/** Trim, collapse inner spaces, and drop repeats regardless of case, as the API does. */
+export function normalizeTags(tags: string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of tags) {
+    const tag = raw.split(/\s+/).filter(Boolean).join(" ")
+    const folded = tag.toLocaleLowerCase()
+    if (tag && !seen.has(folded)) {
+      seen.add(folded)
+      result.push(tag)
+    }
+  }
+  return result
+}
+
+export async function updateEntry(
+  key: string,
+  patch: EntryPatch,
+  token: string
+): Promise<Entry> {
+  return privateRequest(`/api/entries/${encodeURIComponent(key)}`, token, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  })
 }
 
 export async function searchEntries(query: string, limit = 50): Promise<SearchResult> {

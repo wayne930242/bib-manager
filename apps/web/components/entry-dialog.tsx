@@ -14,14 +14,16 @@ import {
 import { getCiteFormat, updateNotes, type Entry, type CiteFormat } from "@/lib/api"
 import { clearStoredSession, readStoredSession } from "@/lib/admin-session"
 import { SourceAssetsPanel } from "@/components/source-assets-panel"
+import { TagEditor } from "@/components/entry-tags"
 
 interface EntryDialogProps {
   entry: Entry | null
   onClose: () => void
   onCopy: (key: string) => void
+  onSaved: (entry: Entry) => void
 }
 
-export function EntryDialog({ entry, onClose, onCopy }: EntryDialogProps) {
+export function EntryDialog({ entry, onClose, onCopy, onSaved }: EntryDialogProps) {
   const [notes, setNotes] = useState(() => entry?.notes || "")
   const [saving, setSaving] = useState(false)
   const [notesError, setNotesError] = useState("")
@@ -118,6 +120,17 @@ export function EntryDialog({ entry, onClose, onCopy }: EntryDialogProps) {
                   <span className="ml-2">{entry.publisher}</span>
                 </div>
               )}
+              <div className="col-span-2">
+                <span className="text-neutral-500">Fields:</span>
+                <span className="ml-2 font-mono text-xs">
+                  {entry.academic_fields.join(", ")}
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="mb-2 text-sm font-medium text-neutral-500">Tags</h4>
+              <TagEditor entry={entry} onSaved={onSaved} />
             </div>
 
             <div>

@@ -8,7 +8,15 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { EntryTable } from "@/components/entry-table"
 import { EntryCard } from "@/components/entry-card"
 import { EntryDialog } from "@/components/entry-dialog"
-import { getEntries, searchEntries, exportBibliography, getCiteFormat, type Entry } from "@/lib/api"
+import {
+  getEntries,
+  getTagCounts,
+  searchEntries,
+  exportBibliography,
+  getCiteFormat,
+  type Entry,
+  type TagCount,
+} from "@/lib/api"
 import { clearStoredSession, readStoredSession } from "@/lib/admin-session"
 
 function useDebounce<T>(value: T, delay: number): T {
@@ -30,6 +38,9 @@ export default function Home() {
   const [selectedEntry, setSelectedEntry] = useState<Entry | null>(null)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [total, setTotal] = useState(0)
+  const [tagCounts, setTagCounts] = useState<TagCount[]>([])
+  const [selectedTag, setSelectedTag] = useState<string | null>(null)
+  const [showAllTags, setShowAllTags] = useState(false)
 
   const debouncedQuery = useDebounce(query, 300)
 
@@ -37,10 +48,16 @@ export default function Home() {
     try {
       if (debouncedQuery.trim()) {
         const result = await searchEntries(debouncedQuery)
-        setEntries(result.entries)
-        setTotal(result.entries.length)
+        const wanted = selectedTag?.toLocaleLowerCase()
+        const matching = wanted
+          ? result.entries.filter((entry) =>
+              entry.tags.some((tag) => tag.toLocaleLowerCase() === wanted)
+            )
+          : result.entries
+        setEntries(matching)
+        setTotal(matching.length)
       } else {
-        const result = await getEntries(1, 100)
+        const result = await getEntries(1, 100, selectedTag ? [selectedTag] : [])
         setEntries(result.entries)
         setTotal(result.total)
       }
@@ -49,11 +66,33 @@ export default function Home() {
     } finally {
       setLoading(false)
     }
-  }, [debouncedQuery])
+  }, [debouncedQuery, selectedTag])
+
+  const loadTagCounts = useCallback(async () => {
+    try {
+      setTagCounts(await getTagCounts())
+    } catch (error) {
+      console.error("Failed to load tags:", error)
+    }
+  }, [])
 
   useEffect(() => {
     loadEntries()
   }, [loadEntries])
+
+  useEffect(() => {
+    loadTagCounts()
+  }, [loadTagCounts])
+
+  const handleSaved = (saved: Entry) => {
+    setEntries((current) =>
+      current.map((entry) => (entry.key === saved.key ? { ...entry, ...saved } : entry))
+    )
+    setSelectedEntry(saved)
+    loadTagCounts()
+  }
+
+  const visibleTags = showAllTags ? tagCounts : tagCounts.slice(0, 16)
 
   const handleExport = async () => {
     const session = readStoredSession()
@@ -144,6 +183,42 @@ export default function Home() {
           </Tabs>
         </div>
 
+        {tagCounts.length > 0 && (
+          <div className="mb-6 flex flex-wrap items-center gap-1.5">
+            {visibleTags.map(({ tag, count }) => {
+              const active = selectedTag === tag
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedTag(active ? null : tag)}
+                  className={
+                    active
+                      ? "rounded-full bg-amber-600 px-2.5 py-0.5 text-xs text-white"
+                      : "rounded-full bg-amber-50 px-2.5 py-0.5 text-xs text-amber-800 hover:bg-amber-100"
+                  }
+                >
+                  {tag}
+                  <span className={active ? "ml-1 text-amber-100" : "ml-1 text-amber-500"}>
+                    {count}
+                  </span>
+                </button>
+              )
+            })}
+            {tagCounts.length > 16 && (
+              <Button
+                variant="link"
+                size="sm"
+                className="h-6 px-1 text-xs"
+                onClick={() => setShowAllTags((current) => !current)}
+              >
+                {showAllTags ? "Fewer tags" : `All ${tagCounts.length} tags`}
+              </Button>
+            )}
+          </div>
+        )}
+
         {loading ? (
           <div className="flex h-64 items-center justify-center text-neutral-400">
             Loading...
@@ -151,11 +226,14 @@ export default function Home() {
         ) : entries.length === 0 ? (
           <div className="flex h-64 flex-col items-center justify-center text-neutral-400">
             <p>No entries found</p>
-            {query && (
+            {(query || selectedTag) && (
               <Button
                 variant="link"
                 className="mt-2"
-                onClick={() => setQuery("")}
+                onClick={() => {
+                  setQuery("")
+                  setSelectedTag(null)
+                }}
               >
                 Clear search
               </Button>
@@ -195,6 +273,7 @@ export default function Home() {
         entry={selectedEntry}
         onClose={() => setSelectedEntry(null)}
         onCopy={handleCopy}
+        onSaved={handleSaved}
       />
     </div>
   )

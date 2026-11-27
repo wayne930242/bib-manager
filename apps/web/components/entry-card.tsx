@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { Entry } from "@/lib/api"
+import { TagList } from "@/components/entry-tags"
 
 interface EntryCardProps {
   entry: Entry
@@ -72,6 +73,8 @@ export function EntryCard({ entry, onSelect, onCopy }: EntryCardProps) {
           </span>
         )}
       </div>
+
+      <TagList tags={entry.tags} limit={5} className="mt-2" />
 
       {entry.notes && (
         <p className="mt-3 line-clamp-2 border-t border-neutral-100 pt-2 text-xs text-neutral-500">

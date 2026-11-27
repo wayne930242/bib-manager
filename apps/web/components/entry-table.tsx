@@ -17,6 +17,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { Entry } from "@/lib/api"
+import { TagList } from "@/components/entry-tags"
 
 interface EntryTableProps {
   entries: Entry[]
@@ -48,11 +49,14 @@ export function EntryTable({ entries, onSelect, onCopy }: EntryTableProps) {
             <TableCell className="text-xs text-neutral-500">
               {entry.entry_type}
             </TableCell>
-            <TableCell className="max-w-[400px] truncate" title={entry.title || ""}>
-              {entry.title || "—"}
-              {entry.notes && (
-                <FileText className="ml-2 inline h-3 w-3 text-neutral-400" />
-              )}
+            <TableCell className="max-w-[400px]" title={entry.title || ""}>
+              <div className="truncate">
+                {entry.title || "—"}
+                {entry.notes && (
+                  <FileText className="ml-2 inline h-3 w-3 text-neutral-400" />
+                )}
+              </div>
+              <TagList tags={entry.tags} limit={3} className="mt-1" />
             </TableCell>
             <TableCell className="max-w-[180px] truncate text-sm text-neutral-600">
               {entry.author || "—"}
