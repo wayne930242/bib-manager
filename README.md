@@ -81,8 +81,9 @@ Source files live in a private Cloudflare R2 bucket with `r2.dev` and public
 custom-domain access disabled. Neon stores only `source_assets` metadata. The
 API issues presigned R2 PUT/GET URLs so file bodies do not pass through Vercel.
 Configure `BIB_ADMIN_TOKEN`, `BIB_SESSION_SECRET`, and the `BIB_R2_*` variables
-from `.env.example`; never reuse `BIB_SYNC_TOKEN`. Web clients keep the issued
-session in `sessionStorage` and never persist the entered credential.
+from `.env.example`; never reuse `BIB_SYNC_TOKEN`. Scripts such as
+`scripts/backfill_tags_fields.py` read `BIB_ADMIN_TOKEN` from the environment
+and exchange it for a short-lived admin session.
 
 The sync endpoint requires `Authorization: Bearer $BIB_SYNC_TOKEN`. The `blog`
 repository runs its sync workflow after related content reaches `main`; it uses

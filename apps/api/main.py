@@ -33,7 +33,7 @@ cors_origins = [
     if origin.strip()
 ]
 
-# CORS for the local or deployed Next.js frontend.
+# CORS for the Blog (deployed and local) and local tools.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,

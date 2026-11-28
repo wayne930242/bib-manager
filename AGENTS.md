@@ -1,6 +1,7 @@
 # bib-manager
 
-以繁體中文溝通。這是 pnpm／Turbo monorepo：`apps/api/` 是 Python API，`apps/web/` 是 Next.js 前端。
+以繁體中文溝通。這個專案只有 `apps/api/` 的 Python API；書目的瀏覽與篩選在 Blog 學術頁，編輯走 MCP 工具與 `scripts/`。
+原本的 Next.js 前端（`apps/web/`）已移除，不再新增網頁介面。
 資料流、環境與部署細節以 [README.md](README.md) 為準。
 
 ## 資料與存取界線
@@ -16,10 +17,6 @@
 在此機 WSL 使用 `corepack pnpm`。依變更選擇已有驗證：
 
 - API：`corepack pnpm test:api`，使用專案 wrapper 保持測試暫存檔在 Linux。
-- 前端型別：`corepack pnpm --dir apps/web exec tsc --noEmit --incremental false`。
-- 前端 lint：`corepack pnpm --dir apps/web lint`。
-- 私有資產前端行為：`corepack pnpm --dir apps/web test:source-assets`。
-- 編譯驗證：需要時執行 `corepack pnpm build`。
 
 閱讀目標檔與既有測試後再改動；遷移、資料寫入及部署依本次授權範圍。
 提交只暫存本次檔案；含父層 gitlink 的交付先完成本 submodule，再處理 knowledge-base 主專案。
